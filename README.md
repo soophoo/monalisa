@@ -19,7 +19,7 @@ A screen manager for the [Hyprland](https://hypr.land) Wayland compositor. It sh
 ## Install
 
 ```sh
-git clone <this repository> monalisa
+git clone https://github.com/soophoo/monalisa.git
 cd monalisa
 cargo install --path .
 ```
@@ -150,3 +150,7 @@ XDG_CONFIG_HOME=/tmp/hypr-test cargo run -- save
 ```
 
 [AGENTS.md](AGENTS.md) describes the architecture module by module, and the Hyprland details the code relies on.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
