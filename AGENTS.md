@@ -25,7 +25,7 @@ Status: early. `monalisa` (or `monalisa gui`) opens an egui window that draws ev
 
 ## Commands
 
-Rust edition 2024, single binary crate.
+Rust edition 2024 (MSRV 1.95, set by egui/eframe 0.38), single binary crate. User-facing documentation is in README.md; keep it in sync when behaviour or the files monalisa writes change.
 
 ```sh
 cargo build                  # debug build

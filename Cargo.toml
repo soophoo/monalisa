@@ -2,6 +2,8 @@
 name = "monalisa"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
+description = "Screen layout and wallpaper manager for Hyprland"
 
 [dependencies]
 eframe = { version = "0.38.0", features = ["persistence"] }
