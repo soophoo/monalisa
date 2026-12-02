@@ -1,8 +1,10 @@
+mod awww;
 mod config;
 mod gui;
 mod hyprland;
 mod layout;
 mod monitor;
+mod wallpaper;
 
 use std::process::ExitCode;
 

@@ -1,11 +1,16 @@
-//! Graphical view of the monitor layout: every screen drawn as a box on a
-//! grid at its real position, draggable, with snapping, and applied back to
-//! Hyprland on request.
+//! The layout canvas: every screen drawn as a box on a grid at its real
+//! position, showing its current wallpaper. Boxes can be dragged (snapping to
+//! neighbours) and clicked to select them; dropping one applies the layout to
+//! Hyprland and saves it to monalisa.lua.
+
+use std::collections::HashMap;
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, FontId, Pos2, Sense, Stroke, StrokeKind, Vec2,
+    self, Align2, Color32, CursorIcon, FontId, Pos2, Sense, Stroke, StrokeKind, TextureId, Vec2,
 };
 
+use super::Status;
+use super::thumbnails::cover_uv;
 use crate::config;
 use crate::hyprland;
 use crate::layout::{self, Rect};
@@ -19,22 +24,6 @@ const SNAP_DISTANCE: f32 = 12.0;
 const GRID_STEPS: [i32; 8] = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
 /// Minimum on-screen distance between grid lines, in screen points.
 const MIN_GRID_SPACING: f32 = 24.0;
-
-pub fn run() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("monalisa")
-            .with_app_id("monalisa")
-            .with_inner_size([1000.0, 640.0])
-            .with_min_inner_size([480.0, 320.0]),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "monalisa",
-        options,
-        Box::new(|_cc| Ok(Box::new(App::load()))),
-    )
-}
 
 /// Maps layout pixels to screen points: the layout's bounding box is scaled to
 /// fit the canvas and centred in it.
@@ -89,54 +78,70 @@ struct Drag {
     view: View,
 }
 
-enum Status {
-    None,
-    Info(String),
-    Error(String),
+/// What the canvas needs from the rest of the app to draw a frame.
+pub struct CanvasContext<'a> {
+    /// Thumbnail texture and its pixel size, by output name.
+    pub wallpapers: &'a HashMap<String, (TextureId, Vec2)>,
+    /// Output name of the screen selected in the wallpaper panel.
+    pub selected: Option<&'a str>,
 }
 
-struct App {
+/// A click on the canvas.
+pub enum CanvasClick {
+    Screen(String),
+    Background,
+}
+
+pub struct LayoutEditor {
     /// Monitors as last read from Hyprland.
     monitors: Vec<Monitor>,
     /// Edited positions, parallel to `monitors`.
     positions: Vec<(i32, i32)>,
     drag: Option<Drag>,
-    status: Status,
     /// Positions before each applied change, by monitor name, newest last.
     undo: Vec<Vec<(String, (i32, i32))>>,
     /// A drag ended this frame; apply and save at the end of the frame.
     commit_pending: bool,
 }
 
-impl App {
-    fn load() -> Self {
-        let mut app = Self {
+impl LayoutEditor {
+    pub fn load(status: &mut Status) -> Self {
+        let mut editor = Self {
             monitors: Vec::new(),
             positions: Vec::new(),
             drag: None,
-            status: Status::None,
             undo: Vec::new(),
             commit_pending: false,
         };
-        app.reload();
-        app
+        editor.reload(status);
+        editor
     }
 
-    fn reload(&mut self) {
+    pub fn reload(&mut self, status: &mut Status) {
         self.drag = None;
         match hyprland::monitors() {
             Ok(monitors) => {
                 self.positions = monitors.iter().map(|m| (m.x, m.y)).collect();
                 self.monitors = monitors;
-                self.status = Status::None;
             }
-            Err(e) => self.status = Status::Error(e.to_string()),
+            Err(e) => *status = Status::Error(e.to_string()),
         }
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.positions = self.monitors.iter().map(|m| (m.x, m.y)).collect();
-        self.status = Status::None;
+    }
+
+    /// Names of the screens shown on the canvas.
+    pub fn screen_names(&self) -> Vec<String> {
+        self.active()
+            .into_iter()
+            .map(|i| self.monitors[i].name.clone())
+            .collect()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
     }
 
     /// Indices of the monitors that take part in the layout.
@@ -153,7 +158,7 @@ impl App {
         Rect::new(x, y, w, h)
     }
 
-    fn is_dirty(&self) -> bool {
+    pub fn is_dirty(&self) -> bool {
         self.monitors
             .iter()
             .zip(&self.positions)
@@ -163,11 +168,11 @@ impl App {
     /// Apply the edited positions to Hyprland and save them to the config,
     /// shifted so the layout starts at 0,0. Overlapping layouts are left
     /// unapplied until the user moves the screens apart.
-    fn commit(&mut self, record_undo: bool) {
+    fn commit(&mut self, record_undo: bool, status: &mut Status) {
         let active = self.active();
         let rects: Vec<Rect> = active.iter().map(|&i| self.rect(i)).collect();
         if !layout::overlaps(&rects).is_empty() {
-            self.status = Status::Info("Screens overlap: move them apart to apply.".into());
+            *status = Status::Info("Screens overlap: move them apart to apply.".into());
             return;
         }
         let (dx, dy) = layout::normalizing_shift(&rects);
@@ -195,8 +200,8 @@ impl App {
             .collect();
         for &(i, (x, y)) in targets.iter().filter(|t| !unchanged(t)) {
             if let Err(e) = hyprland::eval(&self.monitors[i].lua_rule_at(x, y)) {
-                self.reload();
-                self.status = Status::Error(e.to_string());
+                self.reload(status);
+                *status = Status::Error(e.to_string());
                 return;
             }
         }
@@ -208,8 +213,8 @@ impl App {
         if record_undo {
             self.undo.push(before);
         }
-        self.reload();
-        self.status = match saved {
+        self.reload(status);
+        *status = match saved {
             Ok(saved) => Status::Info(match saved.import_added {
                 Some(main) => format!(
                     "Applied and saved to {} (import added to {})",
@@ -223,7 +228,7 @@ impl App {
     }
 
     /// Go back to the layout before the last applied change.
-    fn undo(&mut self) {
+    pub fn undo(&mut self, status: &mut Status) {
         let Some(previous) = self.undo.pop() else {
             return;
         };
@@ -232,54 +237,25 @@ impl App {
                 self.positions[i] = *p;
             }
         }
-        self.commit(false);
+        self.commit(false, status);
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui
-                .button("Reload")
-                .on_hover_text("Re-read monitors from Hyprland")
-                .clicked()
-            {
-                self.reload();
-            }
-            let undo = ui
-                .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
-                .on_hover_text("Restore the layout before the last change (applied and saved)");
-            if undo.clicked() {
-                self.undo();
-            }
-            if ui
-                .add_enabled(self.is_dirty(), egui::Button::new("Reset"))
-                .on_hover_text("Discard the move that hasn't been applied")
-                .clicked()
-            {
-                self.reset();
-            }
-            ui.separator();
-            match &self.status {
-                Status::None => {
-                    ui.weak(
-                        "Drag a screen and drop it: the change is applied and saved to monalisa.lua. \
-                         Hold Shift to place without snapping.",
-                    );
-                }
-                Status::Info(msg) => {
-                    ui.label(msg);
-                }
-                Status::Error(msg) => {
-                    ui.colored_label(ui.visuals().error_fg_color, msg);
-                }
-            }
-        });
+    /// Apply and save if a drag ended during the last frame. Called after
+    /// drawing, because it re-reads the monitors from Hyprland, which would
+    /// invalidate indices held during the frame.
+    pub fn commit_if_dropped(&mut self, status: &mut Status) {
+        if std::mem::take(&mut self.commit_pending) {
+            self.commit(true, status);
+        }
     }
 
-    fn footer(&self, ui: &mut egui::Ui, active: &[usize], overlaps: &[(usize, usize)]) {
+    pub fn footer(&self, ui: &mut egui::Ui) {
+        let active = self.active();
         let rects: Vec<Rect> = active.iter().map(|&i| self.rect(i)).collect();
+        let overlaps = layout::overlaps(&rects);
         let adjacencies = layout::adjacencies(&rects);
         let mut notes = Vec::new();
-        for &(a, b) in overlaps {
+        for &(a, b) in &overlaps {
             notes.push((
                 true,
                 format!(
@@ -324,9 +300,20 @@ impl App {
         });
     }
 
-    fn canvas(&mut self, ui: &mut egui::Ui, active: &[usize], overlapping: &[usize]) {
-        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::hover());
+    /// Draw the canvas and handle dragging. Returns what was clicked, if
+    /// anything.
+    pub fn canvas(&mut self, ui: &mut egui::Ui, cx: &CanvasContext) -> Option<CanvasClick> {
+        let active = self.active();
+        let overlapping: Vec<usize> = {
+            let rects: Vec<Rect> = active.iter().map(|&i| self.rect(i)).collect();
+            layout::overlaps(&rects)
+                .iter()
+                .flat_map(|&(a, b)| [active[a], active[b]])
+                .collect()
+        };
+        let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click());
         let canvas = response.rect;
+        let mut click = response.clicked().then_some(CanvasClick::Background);
         painter.rect_filled(canvas, 0.0, ui.visuals().extreme_bg_color);
         if active.is_empty() {
             painter.text(
@@ -336,7 +323,7 @@ impl App {
                 FontId::proportional(16.0),
                 ui.visuals().weak_text_color(),
             );
-            return;
+            return click;
         }
 
         let rects: Vec<Rect> = active.iter().map(|&i| self.rect(i)).collect();
@@ -352,10 +339,17 @@ impl App {
         for (k, &i) in active.iter().enumerate() {
             let screen = view.rect_to_screen(rects[k]).intersect(canvas);
             let resp = ui
-                .interact(screen, ui.scope_id().with(("monitor", i)), Sense::drag())
+                .interact(
+                    screen,
+                    ui.scope_id().with(("monitor", i)),
+                    Sense::click_and_drag(),
+                )
                 .on_hover_cursor(CursorIcon::Grab);
             if resp.hovered() {
                 hovered = Some(i);
+            }
+            if resp.clicked() {
+                click = Some(CanvasClick::Screen(self.monitors[i].name.clone()));
             }
             if resp.drag_started()
                 && let Some(p) = resp.interact_pointer_pos()
@@ -367,7 +361,6 @@ impl App {
                     grab: (lx - x as f32, ly - y as f32),
                     view,
                 });
-                self.status = Status::None;
             }
             if resp.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -403,55 +396,28 @@ impl App {
 
         // Draw the dragged monitor last so it stays on top.
         let dragging = self.drag.as_ref().map(|d| d.index);
-        let mut order = active.to_vec();
+        let mut order = active.clone();
         order.sort_by_key(|&i| Some(i) == dragging);
         let painter = painter.with_clip_rect(canvas);
         for i in order {
+            let monitor = &self.monitors[i];
             let state = BoxState {
                 dragged: Some(i) == dragging,
                 hovered: Some(i) == hovered,
                 overlapping: overlapping.contains(&i),
+                selected: cx.selected == Some(monitor.name.as_str()),
             };
             draw_monitor(
                 &painter,
                 view.rect_to_screen(self.rect(i)),
-                &self.monitors[i],
+                monitor,
                 self.positions[i],
+                cx.wallpapers.get(&monitor.name).copied(),
                 state,
                 ui.visuals(),
             );
         }
-    }
-}
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let active = self.active();
-        let rects: Vec<Rect> = active.iter().map(|&i| self.rect(i)).collect();
-        let overlaps = layout::overlaps(&rects);
-        let overlapping: Vec<usize> = overlaps
-            .iter()
-            .flat_map(|&(a, b)| [active[a], active[b]])
-            .collect();
-
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(4.0);
-            self.toolbar(ui);
-            ui.add_space(4.0);
-        });
-        egui::Panel::bottom("footer").show(ui, |ui| {
-            ui.add_space(2.0);
-            self.footer(ui, &active, &overlaps);
-            ui.add_space(2.0);
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.canvas(ui, &active, &overlapping);
-        });
-        // Done after drawing: committing re-reads the monitors from Hyprland,
-        // which would invalidate this frame's indices.
-        if std::mem::take(&mut self.commit_pending) {
-            self.commit(true);
-        }
+        click
     }
 }
 
@@ -506,6 +472,7 @@ struct BoxState {
     dragged: bool,
     hovered: bool,
     overlapping: bool,
+    selected: bool,
 }
 
 fn draw_monitor(
@@ -513,35 +480,56 @@ fn draw_monitor(
     rect: egui::Rect,
     monitor: &Monitor,
     (x, y): (i32, i32),
+    wallpaper: Option<(TextureId, Vec2)>,
     state: BoxState,
     visuals: &egui::Visuals,
 ) {
-    let fill = if state.dragged {
-        visuals.selection.bg_fill
-    } else if state.hovered {
-        visuals.widgets.hovered.weak_bg_fill
-    } else {
-        visuals.widgets.inactive.weak_bg_fill
-    };
+    let radius = 4.0;
+    match wallpaper {
+        Some((texture, size)) => {
+            let tint = if state.dragged {
+                Color32::from_white_alpha(170)
+            } else {
+                Color32::WHITE
+            };
+            painter
+                .with_clip_rect(rect)
+                .image(texture, rect, cover_uv(size, rect.size()), tint);
+            if state.hovered && !state.dragged {
+                painter.rect_filled(rect, radius, Color32::from_white_alpha(20));
+            }
+        }
+        None => {
+            let fill = if state.dragged {
+                visuals.selection.bg_fill
+            } else if state.hovered {
+                visuals.widgets.hovered.weak_bg_fill
+            } else {
+                visuals.widgets.inactive.weak_bg_fill
+            };
+            painter.rect_filled(rect, radius, fill);
+        }
+    }
     let stroke = if state.overlapping {
         Stroke::new(2.0, visuals.error_fg_color)
-    } else if monitor.focused {
-        Stroke::new(2.0, visuals.selection.stroke.color)
+    } else if state.selected {
+        Stroke::new(3.0, visuals.selection.stroke.color)
     } else {
         visuals.widgets.inactive.bg_stroke
     };
-    painter.rect_filled(rect, 4.0, fill);
-    painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
+    painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
 
-    let text = if state.dragged {
-        visuals.selection.stroke.color
+    // Over a wallpaper the text sits on a dark plate so it stays readable.
+    let on_image = wallpaper.is_some();
+    let (text, strong) = if on_image {
+        (Color32::from_gray(225), Color32::WHITE)
+    } else if state.dragged {
+        (
+            visuals.selection.stroke.color,
+            visuals.selection.stroke.color,
+        )
     } else {
-        visuals.text_color()
-    };
-    let strong = if state.dragged {
-        text
-    } else {
-        visuals.strong_text_color()
+        (visuals.text_color(), visuals.strong_text_color())
     };
     let mut lines: Vec<(String, FontId, Color32)> = vec![
         (monitor.name.clone(), FontId::proportional(16.0), strong),
@@ -570,25 +558,33 @@ fn draw_monitor(
 
     // Drop the lower lines when the box is too small to show them all.
     let gap = 4.0;
+    let padding = 6.0;
     let fits = |lines: &[(String, FontId, Color32)]| {
-        lines.iter().map(|(_, f, _)| f.size + gap).sum::<f32>() <= rect.height() - 8.0
+        lines.iter().map(|(_, f, _)| f.size + gap).sum::<f32>() <= rect.height() - 2.0 * padding
     };
     while lines.len() > 1 && !fits(&lines) {
         lines.pop();
     }
 
-    let painter = painter.with_clip_rect(rect.shrink(4.0));
+    let painter = painter.with_clip_rect(rect.shrink(2.0));
     let total: f32 = lines.iter().map(|(_, f, _)| f.size + gap).sum::<f32>() - gap;
+    let galleys: Vec<_> = lines
+        .into_iter()
+        .map(|(line, font, color)| painter.layout_no_wrap(line, font, color))
+        .collect();
+    let widest = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
     let mut top = rect.center().y - total / 2.0;
-    for (line, font, color) in lines {
-        let size = font.size;
-        painter.text(
-            Pos2::new(rect.center().x, top),
-            Align2::CENTER_TOP,
-            line,
-            font,
-            color,
+    if on_image {
+        let plate = egui::Rect::from_center_size(
+            rect.center(),
+            Vec2::new(widest + 2.0 * padding, total + 2.0 * padding),
         );
-        top += size + gap;
+        painter.rect_filled(plate, 6.0, Color32::from_black_alpha(150));
+    }
+    for galley in galleys {
+        let height = galley.size().y;
+        let pos = Pos2::new(rect.center().x - galley.size().x / 2.0, top);
+        painter.galley(pos, galley, text);
+        top += height.max(0.0) + gap;
     }
 }
