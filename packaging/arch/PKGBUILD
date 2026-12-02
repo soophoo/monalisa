@@ -1,0 +1,36 @@
+# Maintainer: Eliphaz Bouye
+#
+# Repackages the prebuilt x86_64 binary from the GitHub release. The release
+# workflow builds this package with makepkg and attaches it (and this
+# PKGBUILD, with checksums filled in) to the release. The same file works for
+# an AUR `monalisa-bin` package as is.
+
+pkgname=monalisa-bin
+_pkgname=monalisa
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Screen layout and wallpaper manager for Hyprland'
+arch=('x86_64')
+url='https://github.com/soophoo/monalisa'
+license=('MIT')
+# The binary links glibc and libgcc; Wayland, xkbcommon and EGL are loaded at
+# runtime by the windowing and rendering stack.
+depends=('glibc' 'libgcc' 'wayland' 'libxkbcommon' 'libglvnd' 'hyprland')
+optdepends=('awww: set wallpapers'
+            'vulkan-icd-loader: draw the window with Vulkan instead of OpenGL')
+# The binary is stripped at build time; no separate debug package.
+options=('!debug' '!strip')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+_archive="$_pkgname-$pkgver-x86_64-unknown-linux-gnu"
+source=("$url/releases/download/v$pkgver/$_archive.tar.gz")
+# Replaced with the real checksum by `updpkgsums` in the release workflow.
+sha256sums=('SKIP')
+
+package() {
+  cd "$_archive"
+  install -Dm755 monalisa "$pkgdir/usr/bin/monalisa"
+  install -Dm644 monalisa.desktop "$pkgdir/usr/share/applications/monalisa.desktop"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$_pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

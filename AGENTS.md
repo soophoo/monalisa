@@ -46,3 +46,9 @@ Development machine runs Hyprland 0.57.x, so `hyprctl` is available for manual c
 - IPC sockets live in `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/`: `.socket.sock` takes commands (what `hyprctl` uses), and `.socket2.sock` streams events such as `monitoradded>>` / `monitorremoved>>`, which are useful for reacting to hotplug.
 - Monitor positions are in layout (logical) pixels, so a scaled monitor's footprint is its resolution divided by its scale (and with width and height swapped for 90°/270° transforms). Keep this in mind when computing adjacent positions.
 - Code that talks to Hyprland needs a running Hyprland session (`HYPRLAND_INSTANCE_SIGNATURE` set). Keep layout and geometry logic separate from IPC so it can be unit-tested without one.
+
+## CI and releases
+
+- `.github/workflows/ci.yml`: fmt, clippy and tests on stable with warnings denied, plus `cargo check` on the MSRV (1.95). Keep `rust-version` in `Cargo.toml` and the MSRV job in sync.
+- `.github/workflows/release.yml`: on a `v*` tag (which must equal `Cargo.toml`'s version), builds x86_64 and aarch64 Linux archives (binary, README, LICENSE, `packaging/monalisa.desktop`) and an Arch package from `packaging/arch/PKGBUILD` (built with makepkg in an `archlinux:base-devel` container; the PKGBUILD is a `-bin` recipe that repackages the x86_64 archive and works for the AUR as is), then publishes them with `SHA256SUMS`. Running it by hand builds everything as artifacts without publishing. Release steps are in README.md.
+- The Arch package's `depends` reflect what the binary loads: it links only glibc and libgcc, and dlopens Wayland, xkbcommon and EGL/Vulkan. Re-check with `ldd` and `strings` if the GUI stack changes.

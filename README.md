@@ -20,6 +20,32 @@ A screen manager for the [Hyprland](https://hypr.land) Wayland compositor. It sh
 
 ## Install
 
+Prebuilt files are attached to each [GitHub release](https://github.com/soophoo/monalisa/releases).
+
+### Arch Linux
+
+Download `monalisa-bin-<version>-1-x86_64.pkg.tar.zst` from the latest release and install it with pacman:
+
+```sh
+sudo pacman -U monalisa-bin-*-x86_64.pkg.tar.zst
+```
+
+The package installs `/usr/bin/monalisa` and a desktop entry, so monalisa also shows up in app launchers. It depends on `hyprland`, `wayland`, `libxkbcommon` and `libglvnd`. `awww` (wallpapers) and `vulkan-icd-loader` are optional. The PKGBUILD is in [`packaging/arch`](packaging/arch/PKGBUILD) and attached to each release.
+
+### Other Linux distributions
+
+Download `monalisa-<version>-<arch>-unknown-linux-gnu.tar.gz` for x86_64 or aarch64, check it against `SHA256SUMS`, and put the binary on your `PATH`:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf monalisa-*-x86_64-unknown-linux-gnu.tar.gz
+install -Dm755 monalisa-*/monalisa ~/.local/bin/monalisa
+```
+
+The binaries are built on GitHub's Ubuntu runners, so they need a reasonably recent glibc.
+
+### From source
+
 ```sh
 git clone https://github.com/soophoo/monalisa.git
 cd monalisa
@@ -150,6 +176,17 @@ To try config changes without touching your real config, point monalisa at a cop
 mkdir -p /tmp/hypr-test/hypr && cp ~/.config/hypr/hyprland.lua /tmp/hypr-test/hypr/
 XDG_CONFIG_HOME=/tmp/hypr-test cargo run -- save
 ```
+
+### Releasing
+
+1. Bump `version` in `Cargo.toml` (and `pkgver` in `packaging/arch/PKGBUILD`), then commit.
+2. Tag the commit and push the tag:
+
+   ```sh
+   git tag v0.2.0 && git push origin v0.2.0
+   ```
+
+The [release workflow](.github/workflows/release.yml) checks that the tag matches `Cargo.toml`. It then builds the x86_64 and aarch64 archives and the Arch package, and publishes them with `SHA256SUMS` as a GitHub release. To try it without publishing, run the workflow by hand from the Actions tab: the files are kept as build artifacts and no release is created.
 
 [AGENTS.md](AGENTS.md) describes the architecture module by module, and the Hyprland details the code relies on.
 

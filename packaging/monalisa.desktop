@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=monalisa
+GenericName=Display Settings
+Comment=Arrange Hyprland screens and set wallpapers
+Exec=monalisa
+Icon=preferences-desktop-display
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=monitor;screen;display;layout;wallpaper;hyprland;
+StartupWMClass=monalisa

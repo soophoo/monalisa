@@ -1,0 +1,124 @@
+name: Release
+
+# Pushing a tag like `v0.2.0` builds Linux binaries and an Arch Linux package
+# and publishes them as a GitHub Release. Running the workflow by hand
+# (Actions tab) builds the same files as downloadable artifacts without
+# publishing anything, as a dry run.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Read version from Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match Cargo.toml version $version (expected v$version)"
+            exit 1
+          fi
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      NAME: monalisa-${{ needs.version.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          mkdir -p "dist/$NAME"
+          cp target/release/monalisa README.md LICENSE packaging/monalisa.desktop "dist/$NAME/"
+          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+
+  arch:
+    name: build Arch Linux package
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      # makepkg finds the archive next to the PKGBUILD and doesn't download it.
+      - uses: actions/download-artifact@v4
+        with:
+          name: monalisa-${{ needs.version.outputs.version }}-x86_64-unknown-linux-gnu
+          path: packaging/arch
+      - name: Build package
+        working-directory: packaging/arch
+        run: |
+          pacman -Syu --noconfirm --needed pacman-contrib namcap
+          useradd --create-home builder
+          chown -R builder .
+          sed -i "s/^pkgver=.*/pkgver=$VERSION/" PKGBUILD
+          sudo -u builder updpkgsums
+          # --nodeps: the runtime dependencies (hyprland, ...) aren't needed to
+          # repackage a prebuilt binary.
+          sudo -u builder makepkg --nodeps --noconfirm
+          namcap PKGBUILD ./*.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: |
+            packaging/arch/*.pkg.tar.zst
+            packaging/arch/PKGBUILD
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    if: github.ref_type == 'tag'
+    needs: [version, build, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz *.pkg.tar.zst PKGBUILD > SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "monalisa $GITHUB_REF_NAME" \
+            --generate-notes \
+            dist/*.tar.gz dist/*.pkg.tar.zst dist/PKGBUILD dist/SHA256SUMS
