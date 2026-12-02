@@ -1,5 +1,7 @@
 # monalisa
 
+[![CI](https://github.com/soophoo/monalisa/actions/workflows/ci.yml/badge.svg)](https://github.com/soophoo/monalisa/actions/workflows/ci.yml)
+
 A screen manager for the [Hyprland](https://hypr.land) Wayland compositor. It shows your monitors on a grid where you can drag them into place, and it sets wallpapers on all screens at once or on each screen separately.
 
 - **Layout:** every connected screen is drawn at its real position and size (scale and rotation included). Drag a screen and it snaps to its neighbours' edges. When you drop it, the new layout is applied immediately and saved, so it survives a reload or a reboot.
